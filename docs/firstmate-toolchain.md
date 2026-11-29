@@ -69,6 +69,12 @@ Pi exposes `pi update` and Herdr exposes `herdr update` as explicit self-update 
 Those commands are outside declarative activation and can create drift, while the next `./rebuild.sh --upgrade` invocation again requests Homebrew's currently resolved upgrades.
 The Nix-packaged no-mistakes and AXI tools are likewise updated by changing their pinned release or npm lock inputs, not by invoking a mutable updater.
 
+### Agy survey preference
+
+Every successful Home Manager activation, including `./rebuild.sh` and direct `darwin-rebuild switch`, converges the top-level boolean `"showFeedbackSurvey": false` in `~/.gemini/antigravity-cli/settings.json`. Building alone does not change it. `agents/materialize-agy-settings.py` preserves unrelated keys and keeps an owner-writable regular file at `0600`, never a Home Manager generation link. Already-converged files remain byte-for-byte unchanged; permission-only corrections preserve bytes.
+
+Malformed/ambiguous or over-limit JSON (1 MiB input/output), unsafe links or non-regular targets, foreign ownership, and detected concurrent changes fail activation visibly rather than resetting settings. Descriptor-relative no-follow checks and atomic publication detect ordinary races, but are not compare-and-swap or a shared Agy lock: settings writers must be quiescent during activation. This is activation-time convergence, not continuous enforcement; later Agy writes can drift until the next successful activation. The helper never reads or modifies `~/.gemini/settings.json`, credentials, or authentication files, and leaves the existing Agy `agents.md` link alone. Isolated contracts live in `tests/agy-settings-config.test.sh`.
+
 ## Operational-home activation
 
 Home Manager exports `FM_HOME` and `FIRSTMATE_HOME` to `/Users/kevindam/.local/share/firstmate` for the primary session.
