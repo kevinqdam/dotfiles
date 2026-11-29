@@ -69,6 +69,7 @@
       "logitune"
       "raycast"
       "superwhisper"
+      "t3-code"
       "tailscale-app"
       "visual-studio-code"
     ];
