@@ -138,6 +138,12 @@ in {
   # Link AGENTS.md to AntiGravity CLI dir
   home.file.".gemini/antigravity-cli/agents.md".source = ./AGENTS.md;
 
+  # Keep Agy settings writable; enforce only the survey opt-out on activation.
+  home.activation.agySettings = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+    ${pkgs.python3}/bin/python3 ${./agents/materialize-agy-settings.py} \
+      "${config.home.homeDirectory}/.gemini/antigravity-cli"
+  '';
+
   # These are captain-owned operational settings, not Home Manager links. The
   # activation helper creates only missing regular files and preserves any
   # locally changed regular file in the populated canonical home.
