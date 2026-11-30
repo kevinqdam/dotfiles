@@ -94,14 +94,30 @@ make_isolated_prefix() {
     -e "s|export HOMEBREW_LIBRARY=\"/opt/homebrew/Library\"|export HOMEBREW_LIBRARY=\"$prefix/Library\"|" \
     -e "s|export HOMEBREW_BREW_FILE=\".*\"|export HOMEBREW_BREW_FILE=\"$prefix/bin/brew\"|" \
     "$brew_wrapper" > "$prefix/bin/brew"
+  grep -Fq "export HOMEBREW_PREFIX=\"$prefix\"" "$prefix/bin/brew" \
+    || fail 'failed to isolate HOMEBREW_PREFIX in temp brew wrapper'
+  grep -Fq "export HOMEBREW_LIBRARY=\"$prefix/Library\"" "$prefix/bin/brew" \
+    || fail 'failed to isolate HOMEBREW_LIBRARY in temp brew wrapper'
+  grep -Fq "export HOMEBREW_BREW_FILE=\"$prefix/bin/brew\"" "$prefix/bin/brew" \
+    || fail 'failed to isolate HOMEBREW_BREW_FILE in temp brew wrapper'
+  ! grep -Fq '/opt/homebrew' "$prefix/bin/brew" \
+    || fail 'isolated temp brew wrapper still references /opt/homebrew'
   chmod +x "$prefix/bin/brew"
 }
+
+current_user=$(id -un)
 
 # 4. Offline deterministic regression check for command_wrapper Cask DSL support.
 offline_prefix="$TMP/offline-prefix"
 make_isolated_prefix "$offline_prefix"
 cask_tap="$offline_prefix/Library/Taps/homebrew/homebrew-cask/Casks"
-mkdir -p "$cask_tap" "$TMP/offline-cache" "$TMP/offline-logs" "$TMP/offline-temp" "$TMP/offline-config"
+mkdir -p \
+  "$cask_tap" \
+  "$TMP/offline-home" \
+  "$TMP/offline-config" \
+  "$TMP/offline-cache" \
+  "$TMP/offline-logs" \
+  "$TMP/offline-temp"
 
 cat > "$cask_tap/antigravity-cli.rb" <<'EOF'
 cask "antigravity-cli" do
@@ -152,32 +168,46 @@ raise "t3-code missing app artifact: #{t3_keys.inspect}" unless t3_keys.include?
 puts "loaded:#{agy.token}:#{agy_keys.join(",")}|#{t3.token}:#{t3_keys.join(",")}"
 EOF
 
-offline_output=$(
-  HOMEBREW_CACHE="$TMP/offline-cache" \
-  HOMEBREW_LOGS="$TMP/offline-logs" \
-  HOMEBREW_TEMP="$TMP/offline-temp" \
-  HOMEBREW_USER_CONFIG_HOME="$TMP/offline-config" \
-  HOMEBREW_NO_AUTO_UPDATE=1 \
-  HOMEBREW_NO_API_AUTO_UPDATE=1 \
-  HOMEBREW_NO_INSTALL_FROM_API=1 \
-  HOMEBREW_NO_ENV_HINTS=1 \
-  HOMEBREW_NO_ANALYTICS=1 \
-  HOMEBREW_DEVELOPER=1 \
-  "$offline_prefix/bin/brew" ruby "$TMP/validate-offline.rb"
+offline_env=(
+  "PATH=$PATH"
+  "HOME=$TMP/offline-home"
+  "XDG_CONFIG_HOME=$TMP/offline-config"
+  "USER=$current_user"
+  "LOGNAME=$current_user"
+  "HOMEBREW_CACHE=$TMP/offline-cache"
+  "HOMEBREW_LOGS=$TMP/offline-logs"
+  "HOMEBREW_TEMP=$TMP/offline-temp"
+  "HOMEBREW_NO_AUTO_UPDATE=1"
+  "HOMEBREW_NO_API_AUTO_UPDATE=1"
+  "HOMEBREW_NO_INSTALL_FROM_API=1"
+  "HOMEBREW_NO_ENV_HINTS=1"
+  "HOMEBREW_NO_ANALYTICS=1"
+  "HOMEBREW_DEVELOPER=1"
 )
+
+offline_output=$(env -i "${offline_env[@]}" "$offline_prefix/bin/brew" ruby "$TMP/validate-offline.rb")
 assert_eq "loaded:antigravity-cli:command_wrapper,zap|t3-code:app,zap" "$offline_output"
 
 # 5. Live (or injected-snapshot) Homebrew JSON API validation for every declared
 # cask, formula, and the generated Brewfile against the locked Homebrew engine.
 api_prefix="$TMP/api-prefix"
 make_isolated_prefix "$api_prefix"
-mkdir -p "$TMP/api-cache" "$TMP/api-logs" "$TMP/api-temp" "$TMP/api-config"
+mkdir -p \
+  "$TMP/api-home" \
+  "$TMP/api-config" \
+  "$TMP/api-cache" \
+  "$TMP/api-logs" \
+  "$TMP/api-temp"
 
 api_env=(
+  "PATH=$PATH"
+  "HOME=$TMP/api-home"
+  "XDG_CONFIG_HOME=$TMP/api-config"
+  "USER=$current_user"
+  "LOGNAME=$current_user"
   "HOMEBREW_CACHE=$TMP/api-cache"
   "HOMEBREW_LOGS=$TMP/api-logs"
   "HOMEBREW_TEMP=$TMP/api-temp"
-  "HOMEBREW_USER_CONFIG_HOME=$TMP/api-config"
   "HOMEBREW_NO_AUTO_UPDATE=1"
   "HOMEBREW_NO_ENV_HINTS=1"
   "HOMEBREW_NO_ANALYTICS=1"
@@ -189,9 +219,18 @@ if [ -n "${HOMEBREW_TEST_API_CACHE:-}" ]; then
     || fail "HOMEBREW_TEST_API_CACHE is not a directory: $HOMEBREW_TEST_API_CACHE"
   mkdir -p "$TMP/api-cache/api"
   cp -R "$HOMEBREW_TEST_API_CACHE/." "$TMP/api-cache/api/"
-  api_env+=("HOMEBREW_API_AUTO_UPDATE_SECS=999999999")
+  api_env+=(
+    "HOMEBREW_NO_API_AUTO_UPDATE=1"
+    "HOMEBREW_API_AUTO_UPDATE_SECS=999999999"
+  )
 else
   api_env+=("HOMEBREW_FORCE_API_AUTO_UPDATE=1")
+  for proxy_var in http_proxy https_proxy ftp_proxy all_proxy no_proxy \
+                   HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY; do
+    if [ -n "${!proxy_var:-}" ]; then
+      api_env+=("${proxy_var}=${!proxy_var}")
+    fi
+  done
 fi
 
 cat > "$TMP/validate-api.rb" <<'EOF'
@@ -213,7 +252,48 @@ failures = []
 
 casks.each do |name|
   begin
-    Cask::CaskLoader.load(name)
+    cask = Cask::CaskLoader.load(name)
+    unless cask.loaded_from_api?
+      failures << "cask #{name}: expected cask to load from the Homebrew JSON API"
+      next
+    end
+
+    api_source = cask.api_source
+    unless api_source.is_a?(Hash)
+      failures << "cask #{name}: missing api_source metadata on API-loaded cask"
+      next
+    end
+
+    raw_artifacts = api_source.fetch("raw_artifacts", nil)
+    if !raw_artifacts.nil?
+      unless raw_artifacts.is_a?(Array)
+        failures << "cask #{name}: unexpected non-Array raw_artifacts in JSON API"
+        next
+      end
+
+      raw_artifacts.each do |entry|
+        unless entry.is_a?(Array) && !entry.empty?
+          failures << "cask #{name}: malformed raw_artifacts entry #{entry.inspect}"
+          next
+        end
+
+        stanza_sym = entry.first.to_s.delete_prefix(":").to_sym
+        unless Cask::DSL::ARTIFACT_DSL_METHODS.include?(stanza_sym)
+          failures << "cask #{name}: unsupported artifact stanza '#{stanza_sym}' in JSON API raw_artifacts"
+        end
+      end
+    elsif (public_artifacts = api_source.fetch("artifacts", nil)).is_a?(Array)
+      public_artifacts.each do |entry|
+        next unless entry.is_a?(Hash)
+
+        entry.each_key do |key|
+          stanza_sym = key.to_s.delete_prefix(":").to_sym
+          unless Cask::DSL::ARTIFACT_DSL_METHODS.include?(stanza_sym)
+            failures << "cask #{name}: unsupported artifact stanza '#{stanza_sym}' in JSON API artifacts"
+          end
+        end
+      end
+    end
   rescue => e
     failures << "cask #{name}: #{e.class}: #{e.message}"
   end
@@ -237,7 +317,7 @@ end
 puts "validated:#{casks.size} casks,#{brews.size} brews,#{dsl.entries.size} brewfile entries"
 EOF
 
-env "${api_env[@]}" "$api_prefix/bin/brew" ruby "$TMP/validate-api.rb" \
+env -i "${api_env[@]}" "$api_prefix/bin/brew" ruby "$TMP/validate-api.rb" \
   "$TMP/declared-casks.json" "$TMP/declared-brews.json" "$TMP/Brewfile"
 
 printf 'ok - locked nix-homebrew validates Brewfile, command_wrapper DSL, and all %d declared casks and %d brews against the JSON API\n' \
