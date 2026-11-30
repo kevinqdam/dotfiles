@@ -44,6 +44,11 @@ Source Pi extensions in `agents/pi/extensions/` and link them from `home.nix`.
 Pi global agent instructions are `agents/pi/AGENTS.md`, linked to `~/.pi/agent/AGENTS.md`.
 Grok empty-`tool_choice` 400s come from Pi summarization, not compaction; see `docs/pi-capabilities.md`. Do not disable `pi-openai-server-compaction`.
 
+### 6. Homebrew locked engine and API compatibility
+`nix-homebrew` pins the Homebrew engine (`brew-src`) in `flake.lock` with `autoUpdate = false`, while `darwin-configuration.nix` sets `HOMEBREW_FORCE_API_AUTO_UPDATE = "1"` so activation reads live upstream Homebrew JSON API metadata.
+When an upstream cask or formula adopts a newer Homebrew DSL stanza than the locked `brew-src` implements, `brew bundle` fails even under `--no-upgrade` (and `Cask::Caskroom.casks` silently drops unloadable installed casks).
+Before opening any PR that changes `darwin-configuration.nix`, `flake.nix`, or `flake.lock`, run `tests/nix-homebrew-api-compat.test.sh` to validate every declared cask and formula against the locked Homebrew engine and live JSON API in a non-mutating temp prefix. If a DSL mismatch appears, update only `nix-homebrew` (`nix flake update nix-homebrew`) rather than enabling mutable auto-updates or broadly bumping unrelated flake inputs.
+
 ## Maintaining this file
 
 Keep this file for knowledge useful to almost every future agent session in this project.
