@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# Non-mutating contract verifying that the locked nix-homebrew Homebrew engine
+# parses the generated Brewfile, supports required Cask DSL stanzas (including
+# command_wrapper), and loads every declared Homebrew cask and formula against
+# the Homebrew JSON API without touching /opt/homebrew or host caches.
+#
+# By default this refreshes the live upstream Homebrew JSON API inside a
+# disposable temp cache (matching HOMEBREW_FORCE_API_AUTO_UPDATE=1 in
+# darwin-configuration.nix) so any brew-src vs upstream API DSL drift fails
+# before a PR is opened. Set HOMEBREW_TEST_API_CACHE to an existing read-only
+# Homebrew api directory (containing internal/packages.*.jws.json) to test
+# against a fixed API snapshot offline.
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/nix-homebrew-api-compat-test.XXXXXX")
+TMP=$(cd "$TMP" && pwd -P)
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  printf 'nix-homebrew-api-compat.test.sh: %s\n' "$*" >&2
+  exit 1
+}
+
+assert_eq() {
+  expected=$1
+  actual=$2
+  [ "$expected" = "$actual" ] || fail "expected '$expected', got '$actual'"
+}
+
+command -v nix >/dev/null 2>&1 || fail 'nix is required for Homebrew compatibility validation'
+command -v nix-store >/dev/null 2>&1 || fail 'nix-store is required for Homebrew compatibility validation'
+command -v jq >/dev/null 2>&1 || fail 'jq is required for Homebrew compatibility validation'
+
+# 1. Verify the declarative update boundary remains locked to nix-homebrew.
+activation_cfg=$(cd "$SCRIPT_DIR" && nix eval --json --no-write-lock-file \
+  '.#darwinConfigurations.macbook.config.homebrew.onActivation' \
+  --apply 'x: { inherit (x) autoUpdate upgrade cleanup extraEnv; }')
+printf '%s\n' "$activation_cfg" | jq -e '
+  .autoUpdate == false
+  and .upgrade == false
+  and .cleanup == "none"
+  and .extraEnv.HOMEBREW_FORCE_API_AUTO_UPDATE == "1"
+' >/dev/null || fail 'homebrew.onActivation update boundary changed unexpectedly'
+
+# 2. Evaluate the declared casks, formulae, and generated Brewfile from the flake.
+declared_casks_json=$(cd "$SCRIPT_DIR" && nix eval --json --no-write-lock-file \
+  '.#darwinConfigurations.macbook.config.homebrew.casks' \
+  --apply 'map (c: if builtins.isAttrs c then c.name else c)')
+declared_brews_json=$(cd "$SCRIPT_DIR" && nix eval --json --no-write-lock-file \
+  '.#darwinConfigurations.macbook.config.homebrew.brews' \
+  --apply 'map (b: if builtins.isAttrs b then b.name else b)')
+brewfile_content=$(cd "$SCRIPT_DIR" && nix eval --raw --no-write-lock-file \
+  '.#darwinConfigurations.macbook.config.homebrew.brewfile')
+
+printf '%s\n' "$declared_casks_json" > "$TMP/declared-casks.json"
+printf '%s\n' "$declared_brews_json" > "$TMP/declared-brews.json"
+printf '%s\n' "$brewfile_content" > "$TMP/Brewfile"
+
+cask_count=$(jq 'length' "$TMP/declared-casks.json")
+brew_count=$(jq 'length' "$TMP/declared-brews.json")
+[ "$cask_count" -gt 0 ] || fail 'no Homebrew casks evaluated from darwinConfigurations.macbook'
+[ "$brew_count" -gt 0 ] || fail 'no Homebrew brews evaluated from darwinConfigurations.macbook'
+
+# 3. Build the darwin system without creating a result symlink and locate the
+# locked Homebrew source and wrapper referenced by setup-homebrew.
+system=$(cd "$SCRIPT_DIR" && nix build .#darwinConfigurations.macbook.system \
+  --no-link --print-out-paths)
+[ -x "$system/activate" ] || fail 'built darwin system activation output is unavailable'
+
+setup_text=$(cd "$SCRIPT_DIR" && nix eval --raw --no-write-lock-file \
+  '.#darwinConfigurations.macbook.config.system.activationScripts.setup-homebrew.text')
+setup_script=$(printf '%s\n' "$setup_text" | awk '/-setup-homebrew$/ { print $1; exit }')
+[ -x "$setup_script" ] || fail 'built setup-homebrew script is unavailable'
+
+brew_patched=$(nix-store -q --references "$setup_script" \
+  | awk '/-brew-[0-9].*-patched$/ { print; exit }')
+brew_wrapper=$(nix-store -q --references "$setup_script" \
+  | awk '/-brew$/ { print; exit }')
+[ -d "$brew_patched/Library/Homebrew" ] || fail 'built patched Homebrew source is unavailable'
+[ -x "$brew_wrapper" ] || fail 'built nix-homebrew brew wrapper is unavailable'
+
+make_isolated_prefix() {
+  local prefix=$1
+  mkdir -p \
+    "$prefix/Library/Taps" \
+    "$prefix/Library/.homebrew-is-managed-by-nix" \
+    "$prefix/Caskroom" \
+    "$prefix/Cellar" \
+    "$prefix/bin"
+  ln -s "$brew_patched/Library/Homebrew" "$prefix/Library/Homebrew"
+  sed \
+    -e "s|export HOMEBREW_PREFIX=\"/opt/homebrew\"|export HOMEBREW_PREFIX=\"$prefix\"|" \
+    -e "s|export HOMEBREW_LIBRARY=\"/opt/homebrew/Library\"|export HOMEBREW_LIBRARY=\"$prefix/Library\"|" \
+    -e "s|export HOMEBREW_BREW_FILE=\".*\"|export HOMEBREW_BREW_FILE=\"$prefix/bin/brew\"|" \
+    "$brew_wrapper" > "$prefix/bin/brew"
+  chmod +x "$prefix/bin/brew"
+}
+
+# 4. Offline deterministic regression check for command_wrapper Cask DSL support.
+offline_prefix="$TMP/offline-prefix"
+make_isolated_prefix "$offline_prefix"
+cask_tap="$offline_prefix/Library/Taps/homebrew/homebrew-cask/Casks"
+mkdir -p "$cask_tap" "$TMP/offline-cache" "$TMP/offline-logs" "$TMP/offline-temp" "$TMP/offline-config"
+
+cat > "$cask_tap/antigravity-cli.rb" <<'EOF'
+cask "antigravity-cli" do
+  version "1.5.20,6722198040346624"
+  sha256 :no_check
+
+  url "https://example.invalid/cli_mac_arm64.tar.gz"
+  name "Google Antigravity CLI"
+  desc "Terminal interface for Antigravity agents"
+  homepage "https://antigravity.google/product/antigravity-cli"
+
+  command_wrapper "agy",
+                  executable: "#{staged_path}/antigravity",
+                  env:        { "AGY_CLI_DISABLE_AUTO_UPDATE" => "true" }
+
+  zap trash: "~/.gemini/antigravity-cli"
+end
+EOF
+
+cat > "$cask_tap/t3-code.rb" <<'EOF'
+cask "t3-code" do
+  version "0.1.13"
+  sha256 :no_check
+
+  url "https://example.invalid/T3-Code-0.1.13-arm64.dmg"
+  name "T3 Code"
+  desc "Minimal GUI for AI code agents"
+  homepage "https://t3.codes/"
+
+  app "T3 Code (Beta).app"
+
+  zap trash: "~/Library/Preferences/com.t3tools.t3code.plist"
+end
+EOF
+
+cat > "$TMP/validate-offline.rb" <<'EOF'
+raise "Cask::DSL missing command_wrapper" unless Cask::DSL.method_defined?(:command_wrapper)
+raise "Cask::Artifact::CommandWrapper missing" unless defined?(Cask::Artifact::CommandWrapper)
+
+agy = Cask::CaskLoader.load("antigravity-cli")
+agy_keys = agy.artifacts.map { |a| a.class.dsl_key }
+raise "antigravity-cli missing command_wrapper artifact: #{agy_keys.inspect}" unless agy_keys.include?(:command_wrapper)
+
+t3 = Cask::CaskLoader.load("t3-code")
+t3_keys = t3.artifacts.map { |a| a.class.dsl_key }
+raise "t3-code missing app artifact: #{t3_keys.inspect}" unless t3_keys.include?(:app)
+
+puts "loaded:#{agy.token}:#{agy_keys.join(",")}|#{t3.token}:#{t3_keys.join(",")}"
+EOF
+
+offline_output=$(
+  HOMEBREW_CACHE="$TMP/offline-cache" \
+  HOMEBREW_LOGS="$TMP/offline-logs" \
+  HOMEBREW_TEMP="$TMP/offline-temp" \
+  HOMEBREW_USER_CONFIG_HOME="$TMP/offline-config" \
+  HOMEBREW_NO_AUTO_UPDATE=1 \
+  HOMEBREW_NO_API_AUTO_UPDATE=1 \
+  HOMEBREW_NO_INSTALL_FROM_API=1 \
+  HOMEBREW_NO_ENV_HINTS=1 \
+  HOMEBREW_NO_ANALYTICS=1 \
+  HOMEBREW_DEVELOPER=1 \
+  "$offline_prefix/bin/brew" ruby "$TMP/validate-offline.rb"
+)
+assert_eq "loaded:antigravity-cli:command_wrapper,zap|t3-code:app,zap" "$offline_output"
+
+# 5. Live (or injected-snapshot) Homebrew JSON API validation for every declared
+# cask, formula, and the generated Brewfile against the locked Homebrew engine.
+api_prefix="$TMP/api-prefix"
+make_isolated_prefix "$api_prefix"
+mkdir -p "$TMP/api-cache" "$TMP/api-logs" "$TMP/api-temp" "$TMP/api-config"
+
+api_env=(
+  "HOMEBREW_CACHE=$TMP/api-cache"
+  "HOMEBREW_LOGS=$TMP/api-logs"
+  "HOMEBREW_TEMP=$TMP/api-temp"
+  "HOMEBREW_USER_CONFIG_HOME=$TMP/api-config"
+  "HOMEBREW_NO_AUTO_UPDATE=1"
+  "HOMEBREW_NO_ENV_HINTS=1"
+  "HOMEBREW_NO_ANALYTICS=1"
+  "HOMEBREW_DEVELOPER=1"
+)
+
+if [ -n "${HOMEBREW_TEST_API_CACHE:-}" ]; then
+  [ -d "$HOMEBREW_TEST_API_CACHE" ] \
+    || fail "HOMEBREW_TEST_API_CACHE is not a directory: $HOMEBREW_TEST_API_CACHE"
+  mkdir -p "$TMP/api-cache/api"
+  cp -R "$HOMEBREW_TEST_API_CACHE/." "$TMP/api-cache/api/"
+  api_env+=("HOMEBREW_API_AUTO_UPDATE_SECS=999999999")
+else
+  api_env+=("HOMEBREW_FORCE_API_AUTO_UPDATE=1")
+fi
+
+cat > "$TMP/validate-api.rb" <<'EOF'
+require "json"
+require "bundle"
+require "bundle/dsl"
+
+casks = JSON.parse(File.read(ARGV[0]))
+brews = JSON.parse(File.read(ARGV[1]))
+brewfile_path = Pathname(ARGV[2])
+
+dsl = Homebrew::Bundle::Dsl.new(brewfile_path)
+expected_entries = casks.size + brews.size
+if dsl.entries.size < expected_entries
+  abort "Brewfile parsed #{dsl.entries.size} entries, expected at least #{expected_entries}"
+end
+
+failures = []
+
+casks.each do |name|
+  begin
+    Cask::CaskLoader.load(name)
+  rescue => e
+    failures << "cask #{name}: #{e.class}: #{e.message}"
+  end
+end
+
+brews.each do |name|
+  begin
+    Formulary.factory(name)
+  rescue => e
+    failures << "formula #{name}: #{e.class}: #{e.message}"
+  end
+end
+
+unless failures.empty?
+  warn "Locked nix-homebrew engine failed to load declared Homebrew packages against the JSON API:"
+  failures.each { |msg| warn "  - #{msg}" }
+  warn "If an upstream cask or formula adopted a newer Homebrew DSL stanza, run `nix flake update nix-homebrew`."
+  exit 1
+end
+
+puts "validated:#{casks.size} casks,#{brews.size} brews,#{dsl.entries.size} brewfile entries"
+EOF
+
+env "${api_env[@]}" "$api_prefix/bin/brew" ruby "$TMP/validate-api.rb" \
+  "$TMP/declared-casks.json" "$TMP/declared-brews.json" "$TMP/Brewfile"
+
+printf 'ok - locked nix-homebrew validates Brewfile, command_wrapper DSL, and all %d declared casks and %d brews against the JSON API\n' \
+  "$cask_count" "$brew_count"
