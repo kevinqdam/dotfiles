@@ -29,6 +29,14 @@ in {
     FM_HOME = "${config.home.homeDirectory}/.local/share/firstmate";
   };
 
+  # Include user-local launchers (such as T3 Code's ~/.local/bin/t3 and
+  # setup-harnesses) in both login and non-login shells. Interactive zsh
+  # startup prepends Nix and Homebrew after hm-session-vars.sh, keeping them
+  # ahead of ~/.local/bin.
+  home.sessionPath = [
+    "$HOME/.local/bin"
+  ];
+
   # Packages that should be installed to the user profile.
   home.packages = with pkgs; [
     automake
