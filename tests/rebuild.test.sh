@@ -80,7 +80,7 @@ if [ "${FAIL_STAGE:-}" = upgrade ]; then
 fi
 printf 'brew %s\n' "$*" >> "$LOG"
 printf '%s\n' "$*" >> "$CALLS"
-expected='upgrade --greedy --no-ask pi-coding-agent herdr antigravity-cli chatgpt codex ghostty google-drive google-chrome google-gemini grok-bot iterm2 raycast superwhisper t3-code tailscale-app visual-studio-code'
+expected='upgrade --greedy --no-ask pi-coding-agent herdr antigravity-cli chatgpt codex ghostty google-drive google-chrome google-gemini grok-bot infinitary-labs/tap/infinitary iterm2 raycast superwhisper t3-code tailscale-app visual-studio-code'
 [ "$*" = "$expected" ] || {
   printf 'unexpected Homebrew command: %s\n' "$*" >&2
   exit 97
@@ -152,7 +152,7 @@ ln -s "$root" "$home/.dotfiles"
 : > "$calls"
 rm -f "$state/homebrew-upgrade"
 run_alias "$TMP/cwd" --upgrade
-assert_log_exact $'upgrade-helper cwd='"$root"$' args=/opt/homebrew/bin/brew '"$(id -un)"$'\nbrew upgrade --greedy --no-ask pi-coding-agent herdr antigravity-cli chatgpt codex ghostty google-drive google-chrome google-gemini grok-bot iterm2 raycast superwhisper t3-code tailscale-app visual-studio-code\ngit cwd='"$root"$' args=add .\nnix cwd='"$root"$' args=build '"$root"$'#darwinConfigurations.macbook.system\nsudo cwd='"$root"$' args=./result/sw/bin/darwin-rebuild switch --flake '"$root"$'#macbook\nsetup cwd='"$root"
+assert_log_exact $'upgrade-helper cwd='"$root"$' args=/opt/homebrew/bin/brew '"$(id -un)"$'\nbrew upgrade --greedy --no-ask pi-coding-agent herdr antigravity-cli chatgpt codex ghostty google-drive google-chrome google-gemini grok-bot infinitary-labs/tap/infinitary iterm2 raycast superwhisper t3-code tailscale-app visual-studio-code\ngit cwd='"$root"$' args=add .\nnix cwd='"$root"$' args=build '"$root"$'#darwinConfigurations.macbook.system\nsudo cwd='"$root"$' args=./result/sw/bin/darwin-rebuild switch --flake '"$root"$'#macbook\nsetup cwd='"$root"
 [ -e "$home/.dotfiles" ] || fail 'alias target symlink was removed'
 [ -e "$state/homebrew-upgrade" ] || fail 'upgrade stage did not run'
 

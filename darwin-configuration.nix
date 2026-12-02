@@ -40,6 +40,7 @@
     };
     
     taps = [
+      "infinitary-labs/tap"
     ];
 
     brews = [
@@ -65,6 +66,7 @@
       "google-chrome"
       "google-gemini"
       "grok-bot"
+      "infinitary-labs/tap/infinitary"
       "iterm2"
       "logitune"
       "raycast"
