@@ -57,6 +57,22 @@
         "type": "github"
       }
     },
+    "homebrew-infinitary-labs-tap": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796229982,
+        "narHash": "sha256-PeDrTcXSBan6vz2fE/8oUfU9+6DrHKSHz7jGDGSMRus=",
+        "owner": "infinitary-labs",
+        "repo": "homebrew-tap",
+        "rev": "3dcc3fb72824df4f251366f92386efa72765353d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "infinitary-labs",
+        "repo": "homebrew-tap",
+        "type": "github"
+      }
+    },
     "nix-homebrew": {
       "inputs": {
         "brew-src": "brew-src"
@@ -95,6 +111,7 @@
       "inputs": {
         "darwin": "darwin",
         "home-manager": "home-manager",
+        "homebrew-infinitary-labs-tap": "homebrew-infinitary-labs-tap",
         "nix-homebrew": "nix-homebrew",
         "nixpkgs": "nixpkgs"
       }
