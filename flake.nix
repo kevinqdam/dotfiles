@@ -15,14 +15,9 @@
     };
 
     nix-homebrew.url = "github:zhaofengli-wip/nix-homebrew";
-
-    homebrew-infinitary-labs-tap = {
-      url = "github:infinitary-labs/homebrew-tap";
-      flake = false;
-    };
   };
 
-  outputs = inputs@{ self, nixpkgs, darwin, home-manager, nix-homebrew, homebrew-infinitary-labs-tap }:
+  outputs = inputs@{ self, nixpkgs, darwin, home-manager, nix-homebrew }:
   let
     username = "kevindam";
     system = "aarch64-darwin";
@@ -48,14 +43,6 @@
             user = username;
             autoMigrate = true;
             mutableTaps = false;
-            taps = {
-              "infinitary-labs/homebrew-tap" = homebrew-infinitary-labs-tap;
-            };
-            trust = {
-              casks = [
-                "infinitary-labs/tap/infinitary"
-              ];
-            };
           };
         }
       ];

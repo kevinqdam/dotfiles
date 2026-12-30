@@ -48,7 +48,6 @@ targeted_upgrades=(
   google-chrome
   google-gemini
   grok-bot
-  infinitary-labs/tap/infinitary
   iterm2
   raycast
   superwhisper
